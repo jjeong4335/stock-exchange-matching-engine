@@ -2,9 +2,8 @@ package com.nyu.cs6103.exchange.server;
 
 import com.nyu.cs6103.exchange.common.Order;
 import com.nyu.cs6103.exchange.common.Protocol;
-import com.nyu.cs6103.exchange.common.Side;
-import com.nyu.cs6103.exchange.server.db.TradeDao;
-import com.nyu.cs6103.exchange.server.db.UserDao;
+import com.nyu.cs6103.exchange.server.repo.LedgerRepository;
+import com.nyu.cs6103.exchange.server.repo.UserRepository;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -22,6 +21,10 @@ import java.util.Optional;
  * OrderBook: every mutating request becomes a queued command, so this thread
  * returns to reading immediately and slow matching cannot back up the network
  * layer.
+ *
+ * Collaborators are injected as interfaces ({@link UserRepository},
+ * {@link LedgerRepository}) plus an {@link OrderValidator}; this class owns
+ * only the wire protocol and session state, not the validation or risk rules.
  */
 public class ClientHandler implements Runnable {
 
@@ -31,12 +34,14 @@ public class ClientHandler implements Runnable {
     private final Session session;
     private final MatchingEngine engine;
     private final Broadcaster broadcaster;
-    private final UserDao users;
-    private final TradeDao trades;
+    private final UserRepository users;
+    private final LedgerRepository trades;
+    private final OrderValidator validator;
     private final List<String> symbols;
 
     public ClientHandler(Socket socket, Session session, MatchingEngine engine,
-                         Broadcaster broadcaster, UserDao users, TradeDao trades,
+                         Broadcaster broadcaster, UserRepository users,
+                         LedgerRepository trades, OrderValidator validator,
                          List<String> symbols) {
         this.socket = socket;
         this.session = session;
@@ -44,6 +49,7 @@ public class ClientHandler implements Runnable {
         this.broadcaster = broadcaster;
         this.users = users;
         this.trades = trades;
+        this.validator = validator;
         this.symbols = symbols;
     }
 
@@ -97,7 +103,7 @@ public class ClientHandler implements Runnable {
         Protocol.validateField(f[1], "username");
         Protocol.validateField(f[2], "password");
         try {
-            UserDao.User u = users.register(f[1], f[2].toCharArray(), STARTING_CASH_CENTS);
+            UserRepository.User u = users.register(f[1], f[2].toCharArray(), STARTING_CASH_CENTS);
             for (String symbol : symbols) {
                 trades.seedHolding(u.id(), symbol, 1_000);
             }
@@ -109,7 +115,7 @@ public class ClientHandler implements Runnable {
 
     private void handleLogin(String[] f) throws SQLException {
         require(f.length == 3, "usage: LOGIN|username|password");
-        Optional<UserDao.User> u = users.authenticate(f[1], f[2].toCharArray());
+        Optional<UserRepository.User> u = users.authenticate(f[1], f[2].toCharArray());
         if (u.isEmpty()) {
             // Deliberately identical for a bad username and a bad password, so
             // the response cannot be used to enumerate valid accounts.
@@ -123,44 +129,16 @@ public class ClientHandler implements Runnable {
 
     private void handleOrder(String[] f) throws SQLException {
         requireAuth();
-        require(f.length == 5, "usage: ORDER|symbol|BUY or SELL|priceCents|quantity");
-
-        String symbol = f[1];
-        require(engine.knowsSymbol(symbol), "unknown symbol " + symbol);
-        Side side = parseSide(f[2]);
-        long price = parseLong(f[3], "price");
-        long qty = parseLong(f[4], "quantity");
-
-        preTradeCheck(symbol, side, price, qty);
-
-        Order order = new Order(session.userId(), symbol, side, price, qty);
+        Order order = validator.validate(session.userId(), f);
         trades.insertOrder(order);
         session.send(Protocol.join("ACCEPTED", order.id()));
         engine.submit(order);
     }
 
-    /**
-     * Refuse an order the account could not settle, before it reaches the
-     * book. Without this, a matched trade could fail during settlement, which
-     * would mean unwinding an execution other users have already been told
-     * about. Checking up front keeps every printed trade final.
-     */
-    private void preTradeCheck(String symbol, Side side, long price, long qty)
-            throws SQLException {
-        if (side == Side.BUY) {
-            long needed = price * qty;
-            long cash = trades.cashOf(session.userId());
-            require(cash >= needed, "insufficient funds: need " + needed + " have " + cash);
-        } else {
-            long held = trades.holdingOf(session.userId(), symbol);
-            require(held >= qty, "insufficient shares: need " + qty + " have " + held);
-        }
-    }
-
     private void handleCancel(String[] f) {
         requireAuth();
         require(f.length == 3, "usage: CANCEL|symbol|orderId");
-        engine.cancel(f[1], parseLong(f[2], "orderId"), session.userId());
+        engine.cancel(f[1], OrderValidator.parseLong(f[2], "orderId"), session.userId());
     }
 
     // ---- small helpers ----
@@ -172,22 +150,6 @@ public class ClientHandler implements Runnable {
     private static void require(boolean condition, String message) {
         if (!condition) {
             throw new IllegalArgumentException(message);
-        }
-    }
-
-    private static Side parseSide(String raw) {
-        try {
-            return Side.valueOf(raw.toUpperCase());
-        } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("side must be BUY or SELL");
-        }
-    }
-
-    private static long parseLong(String raw, String what) {
-        try {
-            return Long.parseLong(raw.trim());
-        } catch (NumberFormatException e) {
-            throw new IllegalArgumentException(what + " must be a whole number");
         }
     }
 }

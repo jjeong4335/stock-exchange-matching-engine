@@ -9,7 +9,7 @@ NYU Tandon — Introduction to Java (CS6103) — final project
 |---|---|
 | **What** | Multi-user limit order book: Swing clients over TCP, price-time priority matching per instrument, trades broadcast instantly and settled asynchronously in one atomic database transaction |
 | **Stack** | Java 21 (records, pattern matching), TCP sockets, Swing, H2 (JDBC), concurrency with a single-threaded engine and a dedicated persistence thread |
-| **Results** | Matching engine throughput ~130K → ~1.39M orders/s (about 10×) after fixing the depth snapshot from O(orders) to O(levels), with the same 779,162 trades from 1,000,000 orders · race-condition tests with 40 threads in-process and 20 TCP clients |
+| **Results** | Matching engine throughput ~130K → ~1.39M orders/s (about 10×) after fixing the depth snapshot from O(orders) to O(levels), with the same 779,162 trades from 1,000,000 orders · race-condition tests with 40 threads in-process and 20 TCP clients · 127 checks, including fake-repository unit tests of the validation and settlement layers |
 
 
 Multiple users each run a Swing client and connect over TCP to a central exchange server. Users submit limit orders; the server maintains a live order book per instrument and matches incoming orders against resting orders by price-time priority. Each execution is published to all connected clients immediately, then settled asynchronously inside one atomic database transaction.
@@ -31,7 +31,7 @@ curl -L -o lib/h2-2.3.232.jar \
   https://github.com/h2database/h2database/releases/download/version-2.3.232/h2-2.3.232.jar
 ```
 
-`./run.sh` builds everything and runs all five test harnesses. It takes about 30 seconds, because the last one runs a live bot market for 12 seconds.
+`./run.sh` builds everything and runs all six test harnesses. It takes about 30 seconds, because the last one runs a live bot market for 12 seconds.
 
 Start a server, then clients and optionally bots, each in its own terminal:
 
@@ -78,7 +78,9 @@ Five are applied; three are required.
 ```
 common/   Side, OrderStatus, Order, Trade, MatchResult, BookSnapshot, Money, Protocol
 server/   ExchangeServer, ClientHandler, Session, Broadcaster,
-          MatchingEngine, OrderBook, db/{Db, UserDao, TradeDao}
+          MatchingEngine, OrderBook, OrderValidator, SettlementService,
+          repo/{UserRepository, AccountRepository, OrderRepository, LedgerRepository},
+          db/{Db, UserDao, TradeDao}
 client/   LoginFrame, TradingFrame, DepthTableModel, BlotterTableModel,
           PriceChartPanel, ServerConnection
 bot/      SimBot
@@ -93,6 +95,18 @@ N  client handler threads   one per connection, read and parse only
 1  persistence thread       settles trades in arrival order
 N  session writer threads   one per connection, drains an outbound queue
 ```
+
+**Responsibilities and dependencies.**
+
+| Class | Owns | Depends on |
+|---|---|---|
+| `ClientHandler` | wire protocol, session state | `UserRepository`, `LedgerRepository`, `OrderValidator`, `MatchingEngine` |
+| `OrderValidator` | request syntax, pre-trade risk check | `AccountRepository`, a symbol predicate |
+| `MatchingEngine` / `OrderBook` | price-time matching | nothing outside `common/` |
+| `SettlementService` | ordered, asynchronous settlement | `OrderRepository` |
+| `TradeDao`, `UserDao` | JDBC implementations | `Db` |
+
+`ExchangeServer` is the composition root: its main constructor takes the repositories as interfaces, and `ExchangeServer(int, Db)` is the production wiring that builds the JDBC implementations.
 
 **Order book.** Two `TreeMap`s keyed by price — bids descending, asks ascending — so the best level on either side is always `firstEntry()`. Each level holds an `ArrayDeque` of orders in arrival order, which gives time priority within a price level for free: always consume from the head, always append to the tail.
 
@@ -112,16 +126,19 @@ N  session writer threads   one per connection, drains an outbound queue
 
 **Passwords use a salt and a pepper.** Each account has its own random salt stored beside the hash, so two users with the same password produce different hashes and no single rainbow table covers the table. The pepper is a second secret mixed into every hash but held outside the database, so a stolen database file alone does not enable an offline dictionary attack. Comparison uses `MessageDigest.isEqual`, which does not short-circuit and so does not leak how much of the hash matched. A production system would use bcrypt or Argon2; SHA-256 stays within the standard library, and the salt-and-pepper structure is what is being demonstrated. Relatedly, a bad username and a bad password both return `invalid credentials`, so the response cannot be used to enumerate accounts.
 
+**Validation and settlement are separate classes behind interfaces.** Originally `ClientHandler` parsed the socket stream, validated orders and ran the risk check against `TradeDao`, and `ExchangeServer`'s engine listener both published market data and ran the settlement queue. The validation rules could therefore only be exercised by opening a TCP connection to a live database. They now live in `OrderValidator` and `SettlementService`, which depend on narrow repository interfaces (`AccountRepository`, `OrderRepository`) that `TradeDao` implements. `UnitTest` runs every rule against an in-memory `FakeLedger` in milliseconds, and also starts a full `ExchangeServer` on the fake to show the wiring does not need a database. Writing those tests found a real bug: `price × quantity` was computed without an overflow check, so a large enough buy wrapped to a negative notional and passed the funds check for any account. It is now computed with `Math.multiplyExact` and refused on overflow. The matching path is untouched, and the benchmark numbers are unchanged.
+
 **Smaller decisions.** Prices are a `long` count of cents, because binary floating point cannot represent 0.10 exactly and a `double` comparison would occasionally fail to match two conceptually identical prices. Trades print at the resting order's price, since that order set the terms first and an aggressor willing to pay more receives price improvement. Every queue is bounded — 512 outbound messages per session, 500 blotter rows, 240 chart points — because a client that stops reading would otherwise grow the server until memory ran out. The schema is a text block in `Db` rather than a classpath resource, since loading DDL from the classpath works only when the build copies non-Java files into the output directory, and IDEs disagree about whether they do.
 
 ---
 
 ## Testing
 
-Five harnesses, all plain `main` methods with no JUnit dependency. `./run.sh` runs all of them; 105 checks pass.
+Six harnesses, all plain `main` methods with no JUnit dependency. `./run.sh` runs all of them; 127 checks pass.
 
 | Harness | Checks | Covers |
 |---|---|---|
+| `server.UnitTest` | 22 | order validation and risk checks, notional overflow, ordered settlement, failure isolation, server wiring with a fake repository |
 | `server.EngineTest` | 36 | matching, priority, cancellation, level-total consistency, 40-thread race |
 | `server.db.DbTest` | 21 | hashing, settlement, rollback under injected failure |
 | `server.NetworkTest` | 21 | full stack over real sockets, cancellation persistence, 20-client race |

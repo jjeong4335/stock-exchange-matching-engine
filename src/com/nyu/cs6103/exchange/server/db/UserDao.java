@@ -1,5 +1,7 @@
 package com.nyu.cs6103.exchange.server.db;
 
+import com.nyu.cs6103.exchange.server.repo.UserRepository;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -30,7 +32,7 @@ import java.util.Optional;
  * deliberately slow. SHA-256 is used here to stay within the standard library;
  * the salt-and-pepper structure is the part being demonstrated.
  */
-public class UserDao {
+public class UserDao implements UserRepository {
 
     private static final String PEPPER =
             System.getenv().getOrDefault("EXCHANGE_PEPPER", "cs6103-default-pepper");
@@ -44,9 +46,8 @@ public class UserDao {
         this.db = db;
     }
 
-    public record User(long id, String username, long cashCents) { }
-
     /** Creates an account. Throws if the username is taken. */
+    @Override
     public User register(String username, char[] password, long startingCashCents)
             throws SQLException {
         byte[] saltBytes = new byte[16];
@@ -72,6 +73,7 @@ public class UserDao {
     }
 
     /** Returns the user when the credentials verify, otherwise empty. */
+    @Override
     public Optional<User> authenticate(String username, char[] password) throws SQLException {
         String sql = "SELECT id, pwd_hash, salt, cash_cents FROM users WHERE username = ?";
         try (Connection c = db.open();

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build everything and run all five test harnesses.
+# Build everything and run all six test harnesses.
 set -e
 H2=lib/h2-2.3.232.jar
 if [ ! -f "$H2" ]; then
@@ -9,6 +9,9 @@ if [ ! -f "$H2" ]; then
 fi
 rm -rf out && mkdir -p out
 javac -cp $H2 -d out $(find src -name '*.java')
+echo "=== Unit tests (fakes, no DB or sockets) ==="
+java -cp out com.nyu.cs6103.exchange.server.UnitTest
+echo
 echo "=== Matching engine ==="
 java -cp out com.nyu.cs6103.exchange.server.EngineTest
 echo

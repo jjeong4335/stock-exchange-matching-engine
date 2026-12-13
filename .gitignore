@@ -8,3 +8,4 @@ bin/
 .idea/
 *.iml
 .vscode/
+chart-preview.png
