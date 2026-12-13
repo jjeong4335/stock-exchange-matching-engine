@@ -1,5 +1,6 @@
 package com.nyu.cs6103.exchange.server.db;
 
+import com.nyu.cs6103.exchange.server.repo.UserRepository;
 import com.nyu.cs6103.exchange.common.MatchResult;
 import com.nyu.cs6103.exchange.common.Money;
 import com.nyu.cs6103.exchange.common.Order;
@@ -35,14 +36,14 @@ public class DbTest {
         Db db = fresh("auth");
         UserDao users = new UserDao(db);
 
-        UserDao.User alice = users.register("alice", "hunter2".toCharArray(), 1_000_00);
-        UserDao.User bob = users.register("bob", "hunter2".toCharArray(), 1_000_00);
+        UserRepository.User alice = users.register("alice", "hunter2".toCharArray(), 1_000_00);
+        UserRepository.User bob = users.register("bob", "hunter2".toCharArray(), 1_000_00);
 
         check("registration returns an id", alice.id() > 0);
 
-        Optional<UserDao.User> good = users.authenticate("alice", "hunter2".toCharArray());
-        Optional<UserDao.User> bad = users.authenticate("alice", "hunter3".toCharArray());
-        Optional<UserDao.User> ghost = users.authenticate("nobody", "hunter2".toCharArray());
+        Optional<UserRepository.User> good = users.authenticate("alice", "hunter2".toCharArray());
+        Optional<UserRepository.User> bad = users.authenticate("alice", "hunter3".toCharArray());
+        Optional<UserRepository.User> ghost = users.authenticate("nobody", "hunter2".toCharArray());
 
         check("correct password authenticates", good.isPresent());
         check("wrong password is rejected", bad.isEmpty());
@@ -59,8 +60,8 @@ public class DbTest {
         UserDao users = new UserDao(db);
         TradeDao trades = new TradeDao(db);
 
-        UserDao.User buyer = users.register("buyer", "pw".toCharArray(), 100_000_00);
-        UserDao.User seller = users.register("seller", "pw".toCharArray(), 0);
+        UserRepository.User buyer = users.register("buyer", "pw".toCharArray(), 100_000_00);
+        UserRepository.User seller = users.register("seller", "pw".toCharArray(), 0);
         trades.seedHolding(seller.id(), "AAPL", 500);
 
         OrderBook book = new OrderBook("AAPL");
@@ -96,8 +97,8 @@ public class DbTest {
         UserDao users = new UserDao(db);
         TradeDao trades = new TradeDao(db);
 
-        UserDao.User buyer = users.register("buyer", "pw".toCharArray(), 100_000_00);
-        UserDao.User seller = users.register("seller", "pw".toCharArray(), 0);
+        UserRepository.User buyer = users.register("buyer", "pw".toCharArray(), 100_000_00);
+        UserRepository.User seller = users.register("seller", "pw".toCharArray(), 0);
         trades.seedHolding(seller.id(), "AAPL", 500);
 
         OrderBook book = new OrderBook("AAPL");
@@ -137,8 +138,8 @@ public class DbTest {
         UserDao users = new UserDao(db);
         TradeDao trades = new TradeDao(db);
 
-        UserDao.User buyer = users.register("buyer", "pw".toCharArray(), 100_000_00);
-        UserDao.User seller = users.register("seller", "pw".toCharArray(), 0);
+        UserRepository.User buyer = users.register("buyer", "pw".toCharArray(), 100_000_00);
+        UserRepository.User seller = users.register("seller", "pw".toCharArray(), 0);
         trades.seedHolding(seller.id(), "AAPL", 5);
 
         OrderBook book = new OrderBook("AAPL");

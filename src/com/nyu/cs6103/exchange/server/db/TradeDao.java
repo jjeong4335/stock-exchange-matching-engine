@@ -3,6 +3,8 @@ package com.nyu.cs6103.exchange.server.db;
 import com.nyu.cs6103.exchange.common.Order;
 import com.nyu.cs6103.exchange.common.Trade;
 
+import com.nyu.cs6103.exchange.server.repo.LedgerRepository;
+
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -25,7 +27,7 @@ import java.util.List;
  * commits only at the very end. Any exception rolls the whole batch back and
  * the database is left exactly as it was before the call.
  */
-public class TradeDao {
+public class TradeDao implements LedgerRepository {
 
     private final Db db;
 
@@ -44,6 +46,7 @@ public class TradeDao {
     }
 
     /** Records a newly accepted order before it reaches the book. */
+    @Override
     public void insertOrder(Order order) throws SQLException {
         String sql = """
                 INSERT INTO orders (id, user_id, symbol, side, price_cents,
@@ -66,6 +69,7 @@ public class TradeDao {
      * Settles a batch of executions atomically. Either every trade in the list
      * is fully applied, or none of it is.
      */
+    @Override
     public void settle(List<Trade> trades, List<Order> touchedOrders) throws SQLException {
         if (trades.isEmpty()) {
             return;
@@ -191,6 +195,7 @@ public class TradeDao {
     }
 
     /** Persists a cancelled order's status outside any settlement batch. */
+    @Override
     public void markCancelled(Order o) throws SQLException {
         try (Connection c = db.open()) {
             updateOrderState(c, o);
@@ -209,6 +214,7 @@ public class TradeDao {
 
     // ---- read helpers used by the client and the tests ----
 
+    @Override
     public long cashOf(long userId) throws SQLException {
         try (Connection c = db.open();
              PreparedStatement ps = c.prepareStatement(
@@ -220,6 +226,7 @@ public class TradeDao {
         }
     }
 
+    @Override
     public long holdingOf(long userId, String symbol) throws SQLException {
         try (Connection c = db.open();
              PreparedStatement ps = c.prepareStatement(
@@ -232,6 +239,7 @@ public class TradeDao {
         }
     }
 
+    @Override
     public long latestOrderId(String symbol) throws SQLException {
         try (Connection c = db.open();
              PreparedStatement ps = c.prepareStatement(
@@ -243,6 +251,7 @@ public class TradeDao {
         }
     }
 
+    @Override
     public String orderStatus(long orderId) throws SQLException {
         try (Connection c = db.open();
              PreparedStatement ps = c.prepareStatement(
@@ -254,6 +263,7 @@ public class TradeDao {
         }
     }
 
+    @Override
     public int tradeCount() throws SQLException {
         try (Connection c = db.open();
              PreparedStatement ps = c.prepareStatement("SELECT COUNT(*) FROM trades");
@@ -264,6 +274,7 @@ public class TradeDao {
     }
 
     /** Total shares of a symbol held across every account. */
+    @Override
     public long totalHoldings(String symbol) throws SQLException {
         try (Connection c = db.open();
              PreparedStatement ps = c.prepareStatement(
@@ -276,6 +287,7 @@ public class TradeDao {
     }
 
     /** Total cash across every account. */
+    @Override
     public long totalCash() throws SQLException {
         try (Connection c = db.open();
              PreparedStatement ps = c.prepareStatement(
@@ -286,6 +298,7 @@ public class TradeDao {
         }
     }
 
+    @Override
     public void seedHolding(long userId, String symbol, long qty) throws SQLException {
         try (Connection c = db.open();
              PreparedStatement ps = c.prepareStatement(

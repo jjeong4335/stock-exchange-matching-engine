@@ -8,6 +8,8 @@ import com.nyu.cs6103.exchange.common.Trade;
 import com.nyu.cs6103.exchange.server.db.Db;
 import com.nyu.cs6103.exchange.server.db.TradeDao;
 import com.nyu.cs6103.exchange.server.db.UserDao;
+import com.nyu.cs6103.exchange.server.repo.LedgerRepository;
+import com.nyu.cs6103.exchange.server.repo.UserRepository;
 
 import java.io.IOException;
 import java.net.ServerSocket;
@@ -16,7 +18,6 @@ import java.sql.SQLException;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Ties the whole server together.
@@ -33,6 +34,12 @@ import java.util.concurrent.TimeUnit;
  * settling inline would let database latency dictate matching throughput.
  * Keeping it to exactly one thread preserves the order trades were matched in,
  * which a general thread pool would not.
+ *
+ * Wiring: the server is a composition root. Its main constructor takes the
+ * repositories as interfaces (constructor injection), so a test can hand it
+ * fakes; {@link #ExchangeServer(int, Db)} is the production wiring that builds
+ * the JDBC implementations. Validation lives in {@link OrderValidator} and
+ * persistence in {@link SettlementService}.
  */
 public class ExchangeServer implements AutoCloseable {
 
@@ -40,21 +47,16 @@ public class ExchangeServer implements AutoCloseable {
     private static final int SNAPSHOT_DEPTH = 5;
 
     private final int port;
-    private final Db db;
-    private final UserDao users;
-    private final TradeDao trades;
+    private final UserRepository users;
+    private final LedgerRepository trades;
     private final Broadcaster broadcaster = new Broadcaster();
     private final MatchingEngine engine;
+    private final OrderValidator validator;
+    private final SettlementService settlement;
 
     private final ExecutorService clientPool =
             Executors.newFixedThreadPool(32, r -> {
                 Thread t = new Thread(r, "client-handler");
-                t.setDaemon(true);
-                return t;
-            });
-    private final ExecutorService persistence =
-            Executors.newSingleThreadExecutor(r -> {
-                Thread t = new Thread(r, "persistence");
                 t.setDaemon(true);
                 return t;
             });
@@ -64,13 +66,24 @@ public class ExchangeServer implements AutoCloseable {
     private Thread acceptThread;
     private volatile boolean running = false;
 
+    /** Production wiring: JDBC repositories over the given database. */
     public ExchangeServer(int port, Db db) throws SQLException {
+        this(port, new UserDao(initialised(db)), new TradeDao(db));
+    }
+
+    /** Dependency-injected constructor; any repository implementation works. */
+    public ExchangeServer(int port, UserRepository users, LedgerRepository trades) {
         this.port = port;
-        this.db = db;
-        this.db.initSchema();
-        this.users = new UserDao(db);
-        this.trades = new TradeDao(db);
+        this.users = users;
+        this.trades = trades;
+        this.settlement = new SettlementService(trades, System.err::println);
         this.engine = new MatchingEngine(SYMBOLS, new EngineListener());
+        this.validator = new OrderValidator(engine::knowsSymbol, trades);
+    }
+
+    private static Db initialised(Db db) throws SQLException {
+        db.initSchema();
+        return db;
     }
 
     /** Binds, starts every thread, and returns the actual bound port. */
@@ -98,7 +111,7 @@ public class ExchangeServer implements AutoCloseable {
                 Session session = new Session(socket);
                 broadcaster.add(session);
                 clientPool.execute(new ClientHandler(
-                        socket, session, engine, broadcaster, users, trades, SYMBOLS));
+                        socket, session, engine, broadcaster, users, trades, validator, SYMBOLS));
             } catch (IOException e) {
                 if (running) {
                     System.err.println("accept failed: " + e.getMessage());
@@ -122,25 +135,12 @@ public class ExchangeServer implements AutoCloseable {
                             o.id(), o.filled(), o.priceCents(), o.status().name()));
                 }
             }
-            persistence.execute(() -> {
-                try {
-                    trades.settle(result.trades(), result.touchedOrders());
-                } catch (SQLException e) {
-                    System.err.println("SETTLEMENT FAILED: " + e.getMessage());
-                }
-            });
+            settlement.settleAsync(result);
         }
 
         @Override
         public void onCancelled(Order order) {
-            // Keep the DB order history consistent with the in-memory book.
-            persistence.execute(() -> {
-                try {
-                    trades.markCancelled(order);
-                } catch (SQLException e) {
-                    System.err.println("cancel persist failed: " + e.getMessage());
-                }
-            });
+            settlement.cancelAsync(order);
         }
 
         @Override
@@ -167,9 +167,8 @@ public class ExchangeServer implements AutoCloseable {
         }
         broadcaster.closeAll();
         clientPool.shutdownNow();
-        persistence.shutdown();
+        settlement.close();
         try {
-            persistence.awaitTermination(3, TimeUnit.SECONDS);
             if (engineThread != null) {
                 engineThread.join(2000);
             }
@@ -181,21 +180,21 @@ public class ExchangeServer implements AutoCloseable {
         }
     }
 
+    public SettlementService settlement() {
+        return settlement;
+    }
+
     public MatchingEngine engine() {
         return engine;
     }
 
-    public TradeDao trades() {
+    public LedgerRepository trades() {
         return trades;
     }
 
     /** Waits for the persistence queue to drain; used by tests and shutdown. */
     public void awaitSettlement() {
-        try {
-            persistence.submit(() -> { }).get(5, TimeUnit.SECONDS);
-        } catch (Exception e) {
-            throw new IllegalStateException("settlement did not drain", e);
-        }
+        settlement.awaitDrain();
     }
 
     public static void main(String[] args) throws Exception {
